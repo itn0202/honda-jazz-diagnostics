@@ -66,7 +66,11 @@ int main(int, char**) {
     ImGui_ImplSDLRenderer2_Init(renderer);
 
     Lang lang = Lang::EN;
+    #ifdef __ANDROID__
+    char port_buf[128] = "OBD";
+#else
     char port_buf[128] = "/dev/rfcomm0";
+#endif
     int baud_idx = 1; // 38400
     const int bauds[] = {9600, 38400, 115200};
     const char* baud_labels[] = {"9600", "38400", "115200"};
