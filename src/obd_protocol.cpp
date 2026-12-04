@@ -1,9 +1,7 @@
-// src/obd_protocol.cpp
 #include "obd_protocol.hpp"
 #include <sstream>
 #include <iomanip>
-#include <cmath>
-#include <algorithm>
+#include <cctype>
 
 std::vector<SensorValue> ObdClient::createDefaultSensors() {
     return {
@@ -54,26 +52,47 @@ std::vector<SensorValue> ObdClient::createDefaultSensors() {
     };
 }
 
-bool ObdClient::connect(const std::string& port, int baud, bool demo_mode) {
+bool ObdClient::connect(const std::string& port, int baud, Lang lang) {
     disconnect();
-    demo_ = demo_mode;
-    if (demo_) return true;
+    last_error_.clear();
 
-    if (!serial_.openPort(port, baud)) return false;
+    if (!serial_.openPort(port, baud)) {
+        last_error_ = (lang == Lang::BG)
+            ? "Не може да се отвори портът/Bluetooth! Проверете сдвояването и разрешенията."
+            : "Cannot open port/Bluetooth! Check pairing and permissions.";
+        return false;
+    }
 
-    // Initialize ELM327 (specifically friendly to ISO 9141-2 / Auto)
-    sendCommand("ATZ", 1500);
-    sendCommand("ATE0", 500); // Echo off
-    sendCommand("ATL0", 500); // Linefeeds off
-    sendCommand("ATS1", 500); // Spaces on
-    sendCommand("ATSP0", 500); // Auto protocol search (tries ISO 9141-2 on Jazz)
-    // Wake up bus
-    sendCommand("0100", 4000);
+    std::string atz = sendCommand("ATZ", 1500);
+    std::string ate = sendCommand("ATE0", 800);
+    if (atz.find("ELM") == std::string::npos && ate.find("OK") == std::string::npos) {
+        disconnect();
+        last_error_ = (lang == Lang::BG)
+            ? "Адаптерът ELM327 не отговаря! Проверете дали е включен в буксата."
+            : "ELM327 adapter did not respond! Check if plugged into OBD2 port.";
+        return false;
+    }
+
+    sendCommand("ATL0", 500);
+    sendCommand("ATS1", 500);
+    sendCommand("ATSP0", 500);
+
+    std::string probe = sendCommand("0100", 5000);
+    auto probe_bytes = parseHexBytes(probe, "4100");
+    if (probe_bytes.empty()) {
+        disconnect();
+        last_error_ = (lang == Lang::BG)
+            ? "ELM327 е намерен, но колата не отговаря! Дайте на контакт (II) или проверете дали адаптерът е v1.5."
+            : "ELM327 found, but car ECU did not respond! Turn key ON (II) or check if adapter is v1.5.";
+        return false;
+    }
+
+    ecu_connected_ = true;
     return true;
 }
 
 void ObdClient::disconnect() {
-    demo_ = false;
+    ecu_connected_ = false;
     serial_.closePort();
 }
 
@@ -84,6 +103,12 @@ std::string ObdClient::sendCommand(const std::string& cmd, int timeout_ms) {
 }
 
 std::vector<int> ObdClient::parseHexBytes(const std::string& raw, const std::string& expected_header) {
+    if (raw.find("NO DATA") != std::string::npos ||
+        raw.find("ERROR") != std::string::npos ||
+        raw.find("UNABLE") != std::string::npos) {
+        return {};
+    }
+
     std::vector<int> bytes;
     std::istringstream iss(raw);
     std::string token;
@@ -96,7 +121,6 @@ std::vector<int> ObdClient::parseHexBytes(const std::string& raw, const std::str
     }
     if (bytes.size() < 2) return {};
 
-    // Verify response prefix e.g. "410C" -> 0x41 0x0C
     if (expected_header.size() == 4) {
         int h1 = std::stoi(expected_header.substr(0, 2), nullptr, 16);
         int h2 = std::stoi(expected_header.substr(2, 2), nullptr, 16);
@@ -112,26 +136,6 @@ std::vector<int> ObdClient::parseHexBytes(const std::string& raw, const std::str
 
 void ObdClient::pollLiveSensors(std::vector<SensorValue>& sensors) {
     if (!isConnected()) return;
-
-    if (demo_) {
-        sim_tick_++;
-        double wave = std::sin(sim_tick_ * 0.15);
-        for (auto& s : sensors) {
-            s.valid = true;
-            if (s.id == "010C") s.value = 750.0 + 40.0 * wave;
-            else if (s.id == "010D") s.value = 0.0;
-            else if (s.id == "0105") s.value = 88.0 + 1.5 * wave;
-            else if (s.id == "010F") s.value = 28.0;
-            else if (s.id == "010B") s.value = 29.0 + 2.0 * wave;
-            else if (s.id == "0111") s.value = 12.5;
-            else if (s.id == "0104") s.value = 21.0 + 2.0 * wave;
-            else if (s.id == "0106") s.value = 1.5 * wave;
-            else if (s.id == "0107") s.value = 2.3;
-            else if (s.id == "010E") s.value = 10.0 + 2.0 * wave;
-            else if (s.id == "ATRV") s.value = 14.2;
-        }
-        return;
-    }
 
     for (auto& s : sensors) {
         if (s.id == "ATRV") {
@@ -169,7 +173,6 @@ void ObdClient::pollLiveSensors(std::vector<SensorValue>& sensors) {
 }
 
 std::string ObdClient::lookupDtcDescription(const std::string& code, Lang lang) {
-    // Common Honda Jazz L13A6 codes + generic fallback
     if (code == "P0135") return lang == Lang::BG ? "Подгрев на първа ламбда сонда (Bank 1 Sensor 1)" : "O2 Sensor Heater Circuit (Bank 1 Sensor 1)";
     if (code == "P0141") return lang == Lang::BG ? "Подгрев на втора ламбда сонда (след катализатора)" : "O2 Sensor Heater Circuit (Bank 1 Sensor 2)";
     if (code == "P0401") return lang == Lang::BG ? "Недостатъчен поток през EGR клапана (често запушени канали при L13A6)" : "EGR Insufficient Flow Detected (common clogged EGR plate on L13A6)";
@@ -188,16 +191,13 @@ std::vector<DtcCode> ObdClient::readDtc() {
     std::vector<DtcCode> result;
     if (!isConnected()) return result;
 
-    if (demo_) {
-        result.push_back({
-            "P0401",
-            lookupDtcDescription("P0401", Lang::EN),
-            lookupDtcDescription("P0401", Lang::BG)
-        });
+    std::string raw = sendCommand("03", 2500);
+    if (raw.find("NO DATA") != std::string::npos ||
+        raw.find("ERROR") != std::string::npos ||
+        raw.find("UNABLE") != std::string::npos) {
         return result;
     }
 
-    std::string raw = sendCommand("03", 2500);
     std::istringstream iss(raw);
     std::vector<int> bytes;
     std::string tok;
@@ -207,7 +207,6 @@ std::vector<DtcCode> ObdClient::readDtc() {
         }
     }
 
-    // Find 0x43 (Mode 03 positive response)
     size_t start = bytes.size();
     for (size_t i = 0; i < bytes.size(); ++i) {
         if (bytes[i] == 0x43) { start = i + 1; break; }
@@ -238,7 +237,6 @@ std::vector<DtcCode> ObdClient::readDtc() {
 
 bool ObdClient::clearDtc() {
     if (!isConnected()) return false;
-    if (demo_) return true;
     std::string resp = sendCommand("04", 2500);
     return resp.find("44") != std::string::npos || resp.find("OK") != std::string::npos;
 }

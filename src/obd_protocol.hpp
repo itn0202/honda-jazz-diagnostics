@@ -1,4 +1,3 @@
-// src/obd_protocol.hpp
 #pragma once
 #include "serial_port.hpp"
 #include "i18n.hpp"
@@ -24,10 +23,10 @@ struct DtcCode {
 
 class ObdClient {
 public:
-    bool connect(const std::string& port, int baud, bool demo_mode);
+    bool connect(const std::string& port, int baud, Lang lang);
     void disconnect();
-    bool isConnected() const { return demo_ || serial_.isOpen(); }
-    bool isDemo() const { return demo_; }
+    bool isConnected() const { return ecu_connected_ && serial_.isOpen(); }
+    const std::string& lastError() const { return last_error_; }
 
     void pollLiveSensors(std::vector<SensorValue>& sensors);
     std::vector<DtcCode> readDtc();
@@ -37,8 +36,8 @@ public:
 
 private:
     SerialPort serial_;
-    bool demo_ = false;
-    int sim_tick_ = 0;
+    bool ecu_connected_ = false;
+    std::string last_error_;
 
     std::string sendCommand(const std::string& cmd, int timeout_ms = 2000);
     std::vector<int> parseHexBytes(const std::string& raw, const std::string& expected_header);

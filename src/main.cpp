@@ -1,4 +1,3 @@
-// src/main.cpp
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
@@ -57,8 +56,10 @@ int main(int, char**) {
 #ifdef __ANDROID__
     ImGui::GetStyle().ScaleAllSizes(2.2f);
     float font_size = 34.0f;
+    char port_buf[128] = "OBD";
 #else
     float font_size = 18.0f;
+    char port_buf[128] = "/dev/rfcomm0";
 #endif
     loadFontWithCyrillic(io, font_size);
 
@@ -66,15 +67,10 @@ int main(int, char**) {
     ImGui_ImplSDLRenderer2_Init(renderer);
 
     Lang lang = Lang::EN;
-    #ifdef __ANDROID__
-    char port_buf[128] = "OBD";
-#else
-    char port_buf[128] = "/dev/rfcomm0";
-#endif
     int baud_idx = 1; // 38400
     const int bauds[] = {9600, 38400, 115200};
     const char* baud_labels[] = {"9600", "38400", "115200"};
-    bool demo_mode = true;
+    bool dtc_checked = false;
 
     ObdClient obd;
     auto sensors = ObdClient::createDefaultSensors();
@@ -124,29 +120,42 @@ int main(int, char**) {
         if (ImGui::BeginTabBar("MainTabs")) {
             if (ImGui::BeginTabItem(T.tab_connect)) {
                 ImGui::Spacing();
-                ImGui::Checkbox(T.demo_mode, &demo_mode);
-                ImGui::BeginDisabled(demo_mode);
                 ImGui::InputText(T.port_label, port_buf, sizeof(port_buf));
                 ImGui::Combo(T.baud_label, &baud_idx, baud_labels, 3);
-                ImGui::EndDisabled();
 
                 ImGui::Spacing();
                 if (!obd.isConnected()) {
                     if (ImGui::Button(T.btn_connect)) {
-                        obd.connect(port_buf, bauds[baud_idx], demo_mode);
+                        dtcs.clear();
+                        dtc_checked = false;
+                        for (auto& s : sensors) s.valid = false;
+                        obd.connect(port_buf, bauds[baud_idx], lang);
                     }
                 } else {
                     if (ImGui::Button(T.btn_disconnect)) {
                         obd.disconnect();
+                        dtcs.clear();
+                        dtc_checked = false;
+                        for (auto& s : sensors) s.valid = false;
                     }
                 }
+
+                if (!obd.isConnected() && !obd.lastError().empty()) {
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", obd.lastError().c_str());
+                }
+
                 ImGui::Spacing();
                 ImGui::TextWrapped("%s", T.protocol_hint);
                 ImGui::EndTabItem();
             }
 
             if (ImGui::BeginTabItem(T.tab_live)) {
-                ImGui::TextWrapped("%s", T.live_note);
+                if (!obd.isConnected()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", T.not_connected_msg);
+                } else {
+                    ImGui::TextWrapped("%s", T.live_note);
+                }
                 ImGui::Separator();
 
                 if (ImGui::BeginTable("LiveTable", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
@@ -161,7 +170,7 @@ int main(int, char**) {
                         ImGui::TextWrapped("%s", lang == Lang::BG ? s.name_bg : s.name_en);
 
                         ImGui::TableSetColumnIndex(1);
-                        if (s.valid) ImGui::Text("%.1f %s", s.value, s.unit);
+                        if (obd.isConnected() && s.valid) ImGui::Text("%.1f %s", s.value, s.unit);
                         else ImGui::TextDisabled("--");
 
                         ImGui::TableSetColumnIndex(2);
@@ -189,21 +198,34 @@ int main(int, char**) {
             }
 
             if (ImGui::BeginTabItem(T.tab_dtc)) {
-                if (ImGui::Button(T.btn_read_dtc)) dtcs = obd.readDtc();
-                ImGui::SameLine();
+                if (!obd.isConnected()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", T.not_connected_msg);
+                    ImGui::Spacing();
+                }
+
+                ImGui::BeginDisabled(!obd.isConnected());
+                if (ImGui::Button(T.btn_read_dtc)) {
+                    dtcs = obd.readDtc();
+                    dtc_checked = true;
+                }
+                ImGui::Spacing();
                 if (ImGui::Button(T.btn_clear_dtc)) {
                     if (obd.clearDtc()) dtcs.clear();
                 }
+                ImGui::EndDisabled();
+
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", T.clear_warn);
                 ImGui::Separator();
 
-                if (dtcs.empty()) {
-                    ImGui::TextWrapped("%s", T.no_dtc);
-                } else {
-                    for (const auto& d : dtcs) {
-                        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "[%s]", d.code.c_str());
-                        ImGui::SameLine();
-                        ImGui::TextWrapped("%s", lang == Lang::BG ? d.meaning_bg.c_str() : d.meaning_en.c_str());
+                if (obd.isConnected() && dtc_checked) {
+                    if (dtcs.empty()) {
+                        ImGui::TextWrapped("%s", T.no_dtc);
+                    } else {
+                        for (const auto& d : dtcs) {
+                            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "[%s]", d.code.c_str());
+                            ImGui::SameLine();
+                            ImGui::TextWrapped("%s", lang == Lang::BG ? d.meaning_bg.c_str() : d.meaning_en.c_str());
+                        }
                     }
                 }
                 ImGui::EndTabItem();
