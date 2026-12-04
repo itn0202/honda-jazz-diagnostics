@@ -1,0 +1,103 @@
+name: Build Honda Jazz Diag
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-linux-mint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libsdl2-dev fonts-dejavu-core
+      - name: Configure & Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j$(nproc)
+      - name: Upload Linux Mint 64-bit binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: honda-jazz-diag-linux-mint-64bit
+          path: build/honda_jazz_diag
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install tools and accept Android SDK licenses
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget git fonts-dejavu-core
+          SDKM=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+
+      - name: Prepare SDL2 Android project + Dear ImGui
+        run: |
+          wget -q https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz
+          tar -xzf SDL2-2.30.11.tar.gz
+          cp -r SDL2-2.30.11/android-project android-build
+
+          mkdir -p android-build/app/jni/SDL
+          cp -r SDL2-2.30.11/src SDL2-2.30.11/include SDL2-2.30.11/Android.mk SDL2-2.30.11/CMakeLists.txt android-build/app/jni/SDL/
+
+          cp src/* android-build/app/jni/src/
+          git clone --depth 1 --branch v1.90.4 https://github.com/ocornut/imgui.git android-build/app/jni/src/imgui
+
+          mkdir -p android-build/app/src/main/assets
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf android-build/app/src/main/assets/
+
+          cat << 'EOF' > android-build/app/jni/Application.mk
+          APP_STL := c++_static
+          APP_ABI := arm64-v8a
+          APP_PLATFORM := android-21
+          EOF
+
+          cat << 'EOF' > android-build/app/jni/src/Android.mk
+          LOCAL_PATH := $(call my-dir)
+          include $(CLEAR_VARS)
+          LOCAL_MODULE := main
+          SDL_PATH := ../SDL
+          LOCAL_C_INCLUDES := \
+              $(LOCAL_PATH)/$(SDL_PATH)/include \
+              $(LOCAL_PATH)/imgui \
+              $(LOCAL_PATH)/imgui/backends \
+              $(LOCAL_PATH)
+          LOCAL_SRC_FILES := \
+              main.cpp \
+              obd_protocol.cpp \
+              serial_port_linux.cpp \
+              imgui/imgui.cpp \
+              imgui/imgui_draw.cpp \
+              imgui/imgui_tables.cpp \
+              imgui/imgui_widgets.cpp \
+              imgui/backends/imgui_impl_sdl2.cpp \
+              imgui/backends/imgui_impl_sdlrenderer2.cpp
+          LOCAL_CPPFLAGS := -std=c++17 -fexceptions -O2
+          LOCAL_SHARED_LIBRARIES := SDL2
+          LOCAL_LDLIBS := -lGLESv1_CM -lGLESv2 -llog
+          include $(BUILD_SHARED_LIBRARY)
+          EOF
+
+          sed -i 's/SDL App/Honda Jazz Diag/g' android-build/app/src/main/res/values/strings.xml
+
+      - name: Build Android APK
+        run: |
+          cd android-build
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: honda-jazz-diag-android-apk
+          path: android-build/app/build/outputs/apk/debug/app-debug.apk
