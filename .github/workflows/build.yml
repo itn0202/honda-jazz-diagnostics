@@ -41,7 +41,7 @@ jobs:
           SDKM=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)
           yes | "$SDKM" --licenses > /dev/null 2>&1 || true
 
-      - name: Prepare SDL2 Android project + Dear ImGui
+      - name: Prepare SDL2 Android project + Bluetooth + Dear ImGui
         run: |
           wget -q https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz
           tar -xzf SDL2-2.30.11.tar.gz
@@ -50,7 +50,8 @@ jobs:
           mkdir -p android-build/app/jni/SDL
           cp -r SDL2-2.30.11/src SDL2-2.30.11/include SDL2-2.30.11/Android.mk SDL2-2.30.11/CMakeLists.txt android-build/app/jni/SDL/
 
-          cp src/* android-build/app/jni/src/
+          cp src/*.hpp src/*.cpp android-build/app/jni/src/
+          cp src/BluetoothBridge.java android-build/app/src/main/java/org/libsdl/app/
           git clone --depth 1 --branch v1.90.4 https://github.com/ocornut/imgui.git android-build/app/jni/src/imgui
 
           mkdir -p android-build/app/src/main/assets
@@ -75,7 +76,7 @@ jobs:
           LOCAL_SRC_FILES := \
               main.cpp \
               obd_protocol.cpp \
-              serial_port_linux.cpp \
+              serial_port_android.cpp \
               imgui/imgui.cpp \
               imgui/imgui_draw.cpp \
               imgui/imgui_tables.cpp \
@@ -89,6 +90,7 @@ jobs:
           EOF
 
           sed -i 's/SDL App/Honda Jazz Diag/g' android-build/app/src/main/res/values/strings.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <application|' android-build/app/src/main/AndroidManifest.xml
 
       - name: Build Android APK
         run: |
