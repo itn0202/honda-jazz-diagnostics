@@ -3,24 +3,31 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include <SDL.h>
-#include <filesystem>
+#include <cstring>
 #include <vector>
 #include <string>
 #include "i18n.hpp"
 #include "obd_protocol.hpp"
 
-static void loadFontWithCyrillic(ImGuiIO& io) {
+static void loadFontWithCyrillic(ImGuiIO& io, float font_size) {
     const char* candidates[] = {
+        "DejaVuSans.ttf",
         "assets/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf"
     };
     for (const char* path : candidates) {
-        if (std::filesystem::exists(path)) {
-            io.Fonts->AddFontFromFileTTF(path, 17.0f, nullptr, io.Fonts->GetGlyphRangesCyrillic());
+        size_t sz = 0;
+        void* sdl_data = SDL_LoadFile(path, &sz);
+        if (sdl_data && sz > 0) {
+            void* imgui_data = IM_ALLOC(sz);
+            std::memcpy(imgui_data, sdl_data, sz);
+            SDL_free(sdl_data);
+            io.Fonts->AddFontFromMemoryTTF(imgui_data, static_cast<int>(sz), font_size, nullptr, io.Fonts->GetGlyphRangesCyrillic());
             return;
         }
+        if (sdl_data) SDL_free(sdl_data);
     }
     io.Fonts->AddFontDefault();
 }
@@ -33,7 +40,7 @@ int main(int, char**) {
     SDL_Window* window = SDL_CreateWindow(
         "Honda Jazz L13A6 Diagnostics",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        820, 560,
+        840, 580,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
     );
     if (!window) return 1;
@@ -45,13 +52,20 @@ int main(int, char**) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    loadFontWithCyrillic(io);
     ImGui::StyleColorsDark();
+
+#ifdef __ANDROID__
+    ImGui::GetStyle().ScaleAllSizes(2.2f);
+    float font_size = 34.0f;
+#else
+    float font_size = 18.0f;
+#endif
+    loadFontWithCyrillic(io, font_size);
 
     ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer2_Init(renderer);
 
-    Lang lang = Lang::EN; // English priority
+    Lang lang = Lang::EN;
     char port_buf[128] = "/dev/rfcomm0";
     int baud_idx = 1; // 38400
     const int bauds[] = {9600, 38400, 115200};
@@ -73,7 +87,6 @@ int main(int, char**) {
             if (event.type == SDL_QUIT) running = false;
         }
 
-        // Poll OBD every 500ms while connected
         Uint32 now = SDL_GetTicks();
         if (obd.isConnected() && now - last_poll > 500) {
             obd.pollLiveSensors(sensors);
@@ -90,13 +103,12 @@ int main(int, char**) {
         ImGui::Begin(T.app_title, nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove);
 
-        // Top Bar: Language & Status
         ImGui::Text("%s", T.language_label);
         ImGui::SameLine();
         if (ImGui::RadioButton("English", lang == Lang::EN)) lang = Lang::EN;
         ImGui::SameLine();
         if (ImGui::RadioButton("Български", lang == Lang::BG)) lang = Lang::BG;
-        ImGui::SameLine(ImGui::GetWindowWidth() - 230);
+
         if (obd.isConnected()) {
             ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.3f, 1.0f), "%s", T.status_connected);
         } else {
@@ -106,7 +118,6 @@ int main(int, char**) {
         ImGui::Separator();
 
         if (ImGui::BeginTabBar("MainTabs")) {
-            // TAB 1: Connection
             if (ImGui::BeginTabItem(T.tab_connect)) {
                 ImGui::Spacing();
                 ImGui::Checkbox(T.demo_mode, &demo_mode);
@@ -117,11 +128,11 @@ int main(int, char**) {
 
                 ImGui::Spacing();
                 if (!obd.isConnected()) {
-                    if (ImGui::Button(T.btn_connect, ImVec2(160, 36))) {
+                    if (ImGui::Button(T.btn_connect)) {
                         obd.connect(port_buf, bauds[baud_idx], demo_mode);
                     }
                 } else {
-                    if (ImGui::Button(T.btn_disconnect, ImVec2(160, 36))) {
+                    if (ImGui::Button(T.btn_disconnect)) {
                         obd.disconnect();
                     }
                 }
@@ -130,28 +141,24 @@ int main(int, char**) {
                 ImGui::EndTabItem();
             }
 
-            // TAB 2: Live Data
             if (ImGui::BeginTabItem(T.tab_live)) {
                 ImGui::TextWrapped("%s", T.live_note);
                 ImGui::Separator();
 
                 if (ImGui::BeginTable("LiveTable", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
                     ImGui::TableSetupColumn("Sensor", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-                    ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed, 55.0f);
+                    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, font_size * 7.5f);
+                    ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed, font_size * 2.8f);
 
                     for (size_t i = 0; i < sensors.size(); ++i) {
                         const auto& s = sensors[i];
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
-                        ImGui::Text("%s", lang == Lang::BG ? s.name_bg : s.name_en);
+                        ImGui::TextWrapped("%s", lang == Lang::BG ? s.name_bg : s.name_en);
 
                         ImGui::TableSetColumnIndex(1);
-                        if (s.valid) {
-                            ImGui::Text("%.1f %s", s.value, s.unit);
-                        } else {
-                            ImGui::TextDisabled("--");
-                        }
+                        if (s.valid) ImGui::Text("%.1f %s", s.value, s.unit);
+                        else ImGui::TextDisabled("--");
 
                         ImGui::TableSetColumnIndex(2);
                         ImGui::PushID(static_cast<int>(i));
@@ -170,29 +177,24 @@ int main(int, char**) {
                     ImGui::Separator();
                     ImGui::TextWrapped("%s", active_help_body.c_str());
                     ImGui::Spacing();
-                    if (ImGui::Button(T.close_btn, ImVec2(120, 0))) {
-                        ImGui::CloseCurrentPopup();
-                    }
+                    if (ImGui::Button(T.close_btn)) ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
 
                 ImGui::EndTabItem();
             }
 
-            // TAB 3: DTCs
             if (ImGui::BeginTabItem(T.tab_dtc)) {
-                if (ImGui::Button(T.btn_read_dtc, ImVec2(200, 32))) {
-                    dtcs = obd.readDtc();
-                }
+                if (ImGui::Button(T.btn_read_dtc)) dtcs = obd.readDtc();
                 ImGui::SameLine();
-                if (ImGui::Button(T.btn_clear_dtc, ImVec2(260, 32))) {
+                if (ImGui::Button(T.btn_clear_dtc)) {
                     if (obd.clearDtc()) dtcs.clear();
                 }
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", T.clear_warn);
                 ImGui::Separator();
 
                 if (dtcs.empty()) {
-                    ImGui::Text("%s", T.no_dtc);
+                    ImGui::TextWrapped("%s", T.no_dtc);
                 } else {
                     for (const auto& d : dtcs) {
                         ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "[%s]", d.code.c_str());
@@ -203,7 +205,6 @@ int main(int, char**) {
                 ImGui::EndTabItem();
             }
 
-            // TAB 4: Systems
             if (ImGui::BeginTabItem(T.tab_systems)) {
                 ImGui::TextWrapped("%s", T.systems_info);
                 ImGui::EndTabItem();
